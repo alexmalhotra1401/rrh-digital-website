@@ -1,0 +1,8 @@
+# Apache: serve prerendered /path/index.html for /path, 404 page otherwise.
+Options -MultiViews
+DirectoryIndex index.html
+ErrorDocument 404 /404.html
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteCond %{REQUEST_FILENAME}/index.html -f
+RewriteRule ^(.*?)/?$ /$1/index.html [L]
