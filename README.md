@@ -29,11 +29,10 @@ When the legal pages and projects are approved, remove `noindex` from their rout
 ### Routing and deployment
 `src/router/Router.jsx` is a small router: real paths in production, `#path--segments` in the single-file preview.
 Links are real `<a href>` elements (crawlable, open in new tab) with client-side navigation, scroll-to-top and focus
-moved to the page `<h1>`. Every route is prerendered, so any static host works:
-- **Netlify / Cloudflare Pages:** `dist/_redirects` (unknown URLs → `404.html` with status 404)
-- **Vercel:** `vercel.json` (clean URLs); deploy `dist/`
-- **Apache:** `dist/.htaccess`
-- **Nginx:** `try_files $uri $uri/index.html =404; error_page 404 /404.html;`
+moved to the page `<h1>`. Every route is prerendered to `dist/<path>/index.html`.
+- **Vercel (chosen host):** `vercel.json` builds with `npm run build`, serves `dist/` with clean URLs, and serves
+  `dist/404.html` for unknown URLs with a 404 status. `api/contact.js` deploys as the contact-form function.
+- `dist/.htaccess` is kept only as a fallback for Apache hosting.
 
 ## Content status
 Client-supplied copy is used verbatim (homepage copy, service titles, taglines and summaries, stage one-liners,
@@ -119,11 +118,36 @@ src/components/forms/       ContactForm, Field
 src/sections/               One file per homepage section
 ```
 
+## Contact form (Resend)
+The enquiry form POSTs JSON to `/api/contact`. A serverless function validates it again (same rules as the browser,
+`src/lib/enquiry.js`) and emails it to your inbox through the [Resend](https://resend.com) API, with `reply_to` set to the
+visitor so you can answer directly. The API key only ever lives on the server.
+
+| File | Role |
+|---|---|
+| `server/enquiry.js` | Validation, honeypot spam check, email (text + HTML, escaped), Resend request |
+| `api/contact.js` | Vercel serverless function (`POST /api/contact`) |
+| `vite.config.js` (`devContactApi`) | Same endpoint under `npm run dev`, reading `.env` |
+
+**Setup**
+1. Create a Resend account, add and verify `rrhdigitalsolutions.com` (DNS records), and create an API key.
+2. In Vercel → Project → Settings → Environment Variables (Production and Preview), and in `.env` for local dev (see `.env.example`), set (and in `.env` for local dev; see `.env.example`):
+   - `RESEND_API_KEY`
+   - `CONTACT_TO_EMAIL` (inbox for enquiries; comma-separate for several)
+   - `CONTACT_FROM_EMAIL` (on the verified domain, e.g. `RRH Digital Solutions <enquiries@rrhdigitalsolutions.com>`)
+3. Deploy on Vercel (import the Git repository, or run `vercel --prod`). `vercel.json` sets the build command and
+   output folder, so the framework preset can stay on "Other". Redeploy after changing variables.
+4. Send a test enquiry from the live site and check it arrives; failures are logged under Vercel → Logs.
+
+Responses: `200` sent · `400` field errors (shown on the form) · `503` variables missing · `502` Resend rejected or
+unreachable (details in the function log). The form only says "sent" after a `200`. The single-file preview has no
+server, so there the form stays labelled as a prototype. On another host, wrap `handleEnquiry()` in that host's function format
+and set `VITE_CONTACT_ENDPOINT` at build time if it lives at another URL.
+Not included yet: an automatic confirmation email to the visitor (needs approved wording) and rate limiting beyond
+the honeypot (add Vercel Firewall rules or Cloudflare Turnstile if spam appears).
+
 ## Before launch
-- **Enquiry form is a prototype.** It validates fully but sends nothing and says so. Implement
-  `submitEnquiry()` in `src/components/forms/ContactForm.jsx` and set `ENDPOINT_CONNECTED = true`.
-  Needed: a form endpoint (e.g. Netlify Forms, Formspree, or a small serverless function sending via an email API)
-  or a CRM integration, plus the approved privacy wording for how enquiry data is stored.
+- **Contact form → Resend:** set the environment variables below on the host and verify the sending domain in Resend.
 - **Sister-site link:** `rrhconstructionconsulting.com` (the "corrected" domain) did not resolve on
   17 Dec 2026; the live site is `rrhconsutructionconsulting.com`. Update `sisterCompany` in `src/data/site.js`
   if the corrected domain is not going to be set up.

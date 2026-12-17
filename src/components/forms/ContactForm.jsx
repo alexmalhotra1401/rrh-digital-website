@@ -1,42 +1,41 @@
 import { useEffect, useRef, useState } from 'react';
 import Field from './Field.jsx';
 import Button from '../ui/Button.jsx';
-import { services } from '../../data/services.js';
-import { useRouter, Link } from '../../router/Router.jsx';
+import { useRouter, Link, HASH_MODE } from '../../router/Router.jsx';
 import { budgetOptions } from '../../data/content.js';
+import { validateEnquiry as validate, serviceOptions } from '../../lib/enquiry.js';
 
 /**
- * Project enquiry form.
- *
- * PROTOTYPE: no backend / email integration is connected. Valid submissions are NOT
- * sent anywhere and the UI says so explicitly. To go live, implement `submitEnquiry`
- * (e.g. POST to an API route, Formspree, HubSpot) and set ENDPOINT_CONNECTED = true.
+ * Project enquiry form. Submissions POST to /api/contact, a serverless function that
+ * emails the enquiry to the team through Resend (server/enquiry.js). The API key stays
+ * on the server. The single-file preview has no server, so there the form stays a
+ * labelled prototype and never claims to have sent anything.
  */
-const ENDPOINT_CONNECTED = false;
+const ENDPOINT = import.meta.env.VITE_CONTACT_ENDPOINT || '/api/contact';
+const ENDPOINT_CONNECTED = !HASH_MODE;
 
-async function submitEnquiry(/* values */) {
-  // Replace with a real request, e.g.:
-  // const res = await fetch('/api/enquiries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
-  // if (!res.ok) throw new Error('Request failed');
-  throw new Error('NOT_CONNECTED');
+class FieldErrors extends Error {
+  constructor(errors) {
+    super('FIELD_ERRORS');
+    this.errors = errors;
+  }
+}
+
+async function submitEnquiry(values, website) {
+  if (!ENDPOINT_CONNECTED) throw new Error('NOT_CONNECTED');
+  const res = await fetch(ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...values, website }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 400 && data.errors) throw new FieldErrors(data.errors);
+  if (!res.ok || !data.ok) throw new Error('SEND_FAILED');
 }
 
 const empty = { name: '', email: '', company: '', phone: '', service: '', budget: '', message: '' };
 const fieldIds = { name: 'enquiry-name', email: 'enquiry-email', company: 'enquiry-company', phone: 'enquiry-phone', service: 'enquiry-service', budget: 'enquiry-budget', message: 'enquiry-message' };
 
-function validate(v) {
-  const e = {};
-  if (!v.name.trim()) e.name = 'Please enter your full name.';
-  else if (v.name.trim().length < 2) e.name = 'Name looks too short.';
-  if (!v.email.trim()) e.email = 'Please enter your work email.';
-  else if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.email.trim())) e.email = 'Enter a valid email, e.g. name@company.com.';
-  if (!v.company.trim()) e.company = 'Please enter your company name.';
-  if (v.phone.trim() && !/^\+?[\d\s().-]{7,20}$/.test(v.phone.trim())) e.phone = 'Use digits, spaces and an optional leading +.';
-  if (!v.service) e.service = 'Choose the service you are interested in.';
-  if (!v.message.trim()) e.message = 'Tell us a little about your project.';
-  else if (v.message.trim().length < 20) e.message = 'Please add a little more detail (at least 20 characters).';
-  return e;
-}
 
 export default function ContactForm({ showBudget = false, title = 'Project enquiry' }) {
   const { state } = useRouter();
@@ -44,7 +43,8 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
   const [values, setValues] = useState(empty);
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
-  const [status, setStatus] = useState('idle'); // idle | submitting | not-sent | error
+  const [status, setStatus] = useState('idle'); // idle | submitting | sent | not-sent | error
+  const [website, setWebsite] = useState(''); // honeypot
   const statusRef = useRef(null);
   const summaryRef = useRef(null);
 
@@ -66,7 +66,7 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
   const update = (key) => (e) => {
     const next = { ...values, [key]: e.target.value };
     setValues(next);
-    if (status === 'not-sent' || status === 'error') setStatus('idle');
+    if (status !== 'idle' && status !== 'submitting') setStatus('idle');
     if (touched[key]) setErrors((prev) => ({ ...prev, [key]: validate(next)[key] }));
   };
   const blur = (key) => () => {
@@ -87,13 +87,19 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
     }
     setStatus('submitting');
     try {
-      await new Promise((r) => setTimeout(r, 600)); // let the submitting state be perceptible
-      await submitEnquiry(values);
-      // Only reached once a real endpoint is connected.
+      await submitEnquiry(values, website);
       setStatus('sent');
       setValues(empty);
       setTouched({});
+      setErrors({});
     } catch (err) {
+      if (err instanceof FieldErrors) {
+        // Server-side validation disagreed: show its messages on the fields.
+        setErrors(err.errors);
+        setStatus('idle');
+        requestAnimationFrame(() => summaryRef.current?.focus());
+        return;
+      }
       setStatus(err?.message === 'NOT_CONNECTED' ? 'not-sent' : 'error');
     }
     requestAnimationFrame(() => statusRef.current?.focus());
@@ -103,7 +109,7 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
   const err = (k) => (touched[k] ? errors[k] : undefined);
 
   return (
-    <form noValidate onSubmit={onSubmit} aria-labelledby="enquiry-title" data-reveal>
+    <form noValidate onSubmit={onSubmit} aria-labelledby="enquiry-title" data-reveal className="relative">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-3 border-b border-line pb-6">
         <h2 id="enquiry-title" className="heading-serif text-h3">
           {title}
@@ -144,12 +150,11 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
           <option value="" disabled>
             Select a service
           </option>
-          {services.map((s) => (
-            <option key={s.slug} value={s.slug}>
-              {s.title}
+          {serviceOptions.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
             </option>
           ))}
-          <option value="general">General enquiry</option>
         </Field>
         {showBudget && (
           <Field id={fieldIds.budget} as="select" optional className="sm:col-span-2" label="Project budget range" value={values.budget} onChange={update('budget')}>
@@ -175,6 +180,12 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
         />
       </div>
 
+      {/* Honeypot for spam bots: hidden from people and assistive technology */}
+      <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+        <label htmlFor="enquiry-website">Website</label>
+        <input id="enquiry-website" name="website" type="text" tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
+      </div>
+
       <div className="mt-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-xs text-xs leading-relaxed text-graphite">
           <span className="text-bronze">*</span> Required fields. How enquiry details are handled will be set out in our{' '}
@@ -184,7 +195,7 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
           (in preparation).
         </p>
         <Button type="submit" arrow={status !== 'submitting'} disabled={status === 'submitting'} aria-describedby="enquiry-status" className="w-full sm:w-auto">
-          {status === 'submitting' ? 'Checking…' : 'Submit enquiry'}
+          {status === 'submitting' ? 'Sending…' : 'Submit enquiry'}
         </Button>
       </div>
 
@@ -200,13 +211,15 @@ export default function ContactForm({ showBudget = false, title = 'Project enqui
         )}
         {status === 'error' && (
           <p role="alert" className="mt-8 border-l-2 border-danger bg-stone-50 px-5 py-5 text-[0.9375rem] text-danger">
-            Something went wrong and your enquiry was not sent. Please try again.
+            Something went wrong and your enquiry was not sent. Your details are still in the form, so please try again
+            in a moment.
           </p>
         )}
         {status === 'sent' && (
-          <p className="mt-8 border-l-2 border-bronze bg-stone-50 px-5 py-5 text-[0.9375rem] text-ink">
-            Thank you. Your enquiry has been received.
-          </p>
+          <div className="mt-8 border-l-2 border-bronze bg-stone-50 px-5 py-5 text-[0.9375rem]">
+            <p className="font-semibold text-ink">Thank you. Your enquiry has been sent.</p>
+            <p className="mt-1.5 text-graphite pretty">We will review it and reply to the email address you provided.</p>
+          </div>
         )}
       </div>
     </form>
